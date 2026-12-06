@@ -2990,7 +2990,7 @@ function chooseDeckBottomOrder(player,definition,entries,onOrder,title="公開�
     return;
   }
   const host=$("modalHost");
-  const rows=entries.map((entry,index)=>`<label><span>${cardImageHtml(card(entry.cardId))}${escapeHtml(card(entry.name||card(entry.cardId).name))}<small class="card-meta">${escapeHtml(card(entry.cardId).number)}</small></span><select data-bs02-bottom-order="${index}" aria-label="${escapeHtml(card(entry.cardId).name)}をデッキの下に戻す順番">${entries.map((_,order)=>`<option value="${order+1}"${order===index?" selected":""}>${order+1}番目（下から）</option>`).join("")}</select></label>`).join("");
+  const rows=entries.map((entry,index)=>`<label><span>${cardImageHtml(card(entry.cardId))}<strong>${escapeHtml(entry.name||card(entry.cardId)?.name||entry.cardId)}</strong><small class="card-meta">${escapeHtml(card(entry.cardId).number)}</small></span><select data-bs02-bottom-order="${index}" aria-label="${escapeHtml(card(entry.cardId).name)}をデッキの下に戻す順番">${entries.map((_,order)=>`<option value="${order+1}"${order===index?" selected":""}>${order+1}番目（下から）</option>`).join("")}</select></label>`).join("");
   host.innerHTML=`<div class="modal-back"><div class="modal"><h2>${escapeHtml(definition.name)}の${escapeHtml(title)}</h2><p class="muted">${escapeHtml(description)}</p><div class="payment-sources">${rows}</div><div class="warning" data-bs02-bottom-order-error></div><div class="actions"><button class="primary" data-bs02-bottom-order-confirm>順番を確定</button></div></div></div>`;
   host.querySelector("[data-bs02-bottom-order-confirm]").onclick=()=>{
     const selectors=[...host.querySelectorAll("[data-bs02-bottom-order]")];
@@ -10751,7 +10751,8 @@ function isOwnBenefitSelection(title){
   if(/疲労させ|重疲労|破壊|消滅|戻し|戻す|破棄|トラッシュに置|除外|リザーブに置|支払/.test(t))return false;
   return /コア\d*個?を?(?:それに|に)?置|ボイドから|回復|BP\+|与え|Lv\d+として扱|ブロックされな|アタックできる/.test(t);
 }
-function showEffectTargetSelection(p,c,title,candidates,minCount=1,maxCount=1,onCancel=null,onConfirm=null,validate=null){
+// options.revealed：オープンしたカードすべて（カードIDの配列）。渡すと、対象外のカードも「対象外」として並べて見せる（選べない）
+function showEffectTargetSelection(p,c,title,candidates,minCount=1,maxCount=1,onCancel=null,onConfirm=null,validate=null,options=null){
   const cancelCallback=typeof onCancel==="function"?onCancel:null;
   candidates=(candidates||[]).filter(target=>!exAidMagicProtected(p,c,target));
   minCount=Math.min(Number(minCount)||0,candidates.length);
@@ -10812,13 +10813,24 @@ function showEffectTargetSelection(p,c,title,candidates,minCount=1,maxCount=1,on
   const ownerOf=target=>state.players.find(player=>player.field.includes(target));
   const owners=new Set([...fieldTargets].map(ownerOf));
   const showOwner=owners.size>1;
-  const rows=candidates.map((target,index)=>{
+  const candidateRow=(target,index)=>{
     const def=card(targetCardId(target));
     const side=showOwner&&fieldTargets.has(target)?(ownerOf(target)===p?"自分 · ":"相手 · "):"";
     const meta=side+(fieldTargets.has(target)&&isSpiritCard(def)?`Lv${currentLevel(target).level} · BP${currentBP(target)}`:(def?.category||""));
     const camo=fieldTargets.has(target)&&requiresCamouflagePayment(p,c,target)?` · 迷彩${camouflageCostForTarget(p,c,target)}`:"";
     return `<label class="target-selection-item"><span>${def?cardImageHtml(def):""}<strong>${escapeHtml(def?.name||String(targetCardId(target)))}</strong><small class="card-meta">${escapeHtml(meta+camo)}</small></span><input type="${multiple?"checkbox":"radio"}" name="effect-target-selection" value="${index}" ${!multiple&&index===0&&minCount>0?"checked":""}></label>`;
-  }).join("");
+  };
+  // オープンしたカードは、対象外のものもオープンした順に並べて見せる（2026-12-07 カズキ要望：アマールナ・アーク・ライアなどで対象外のカードが見えなかった）
+  const revealedRows=()=>{
+    const used=new Set();
+    return options.revealed.map(id=>{
+      const index=candidates.findIndex((target,i)=>!used.has(i)&&targetCardId(target)===id);
+      if(index>=0){used.add(index);return candidateRow(candidates[index],index);}
+      const def=card(id);
+      return `<label class="target-selection-item target-selection-item-disabled" data-not-target style="opacity:.45;cursor:not-allowed"><span>${def?cardImageHtml(def):""}<strong>${escapeHtml(def?.name||String(id))}</strong><small class="card-meta">${escapeHtml((def?.category||"")+" · 対象外")}</small></span><input type="${multiple?"checkbox":"radio"}" disabled></label>`;
+    }).join("");
+  };
+  const rows=Array.isArray(options?.revealed)?revealedRows():candidates.map(candidateRow).join("");
   const countText=minCount===maxCount?`${minCount}つ`:`${minCount}〜${maxCount}つ`;
   const secondaryButton=minCount===0
     ?`<button data-target-select-skip>選択しない</button>`
@@ -14063,6 +14075,14 @@ function effectDataApplyNoTarget(p,inst,definition,trigger,action){
       log(`${head}「${action.action}」は効果データの仕組みに未対応です。`);
   }
 }
+// オープンしたカードを見せるだけの画面（対象がない時など）。OKで続ける
+function showRevealedCards(p,definition,ids,message,onOk){
+  const host=$("modalHost");
+  if(!host||!isHumanChooser(p)){onOk();return;}
+  const rows=ids.map(id=>{const def=card(id);return `<div class="target-selection-item" style="opacity:.75"><span>${def?cardImageHtml(def):""}<strong>${escapeHtml(def?.name||id)}</strong><small class="card-meta">${escapeHtml((def?.category||"")+" · 対象外")}</small></span></div>`;}).join("");
+  host.innerHTML=`<div class="modal-back"><div class="modal"><h2>${escapeHtml(definition.name)}の効果：オープンしたカード（${ids.length}枚）</h2><p class="muted">${escapeHtml(message)}</p><div class="payment-sources target-selection-list">${rows}</div><div class="actions"><button class="primary" data-revealed-ok>OK</button></div></div></div>`;
+  host.querySelector("[data-revealed-ok]").onclick=()=>{host.innerHTML="";onOk();render();};
+}
 // デッキオープン：{action:"オープン", count, optional, picks:[{…カードの条件, count:1|"all", to:"手札"|"破棄"}], rest:"デッキの下"|"破棄"}
 //  「その中の〜1枚を手札に加える」は、加えられるカードがあれば必ず加える。「残りは好きな順でデッキの下に戻す」は人間なら順番を選ぶ
 //  「オープンできる」：CPUは常にオープン（RUL-001）、人間は先に確認（RUL-002。resolveCardTrigger で確認済みなら聞かない）
@@ -14088,10 +14108,14 @@ function effectDataOpen(p,inst,definition,trigger,action,mark,done){
         }
         pickNext(index+1);
       };
-      if(!eligible.length){take([]);return;}
+      if(!eligible.length){
+        // 対象がない時も、人間にはオープンしたカードを見せてから進む（2026-12-07）
+        if(human&&index===0){mark();showRevealedCards(p,definition,revealed,"対象になるカードはありませんでした。",()=>take([]));return;}
+        take([]);return;
+      }
       if(pick.count==="all"){take(eligible);return;}
       if(human)mark();
-      showEffectTargetSelection(p,definition,`オープンしたカードから、${pick.to==="破棄"?"破棄する":"手札に加える"}カードを${pick.count}枚選んでください。`,eligible,Math.min(pick.count,eligible.length),pick.count,()=>take([]),selected=>take(selected));
+      showEffectTargetSelection(p,definition,`オープンしたカード（${revealed.length}枚）から、${pick.to==="破棄"?"破棄する":"手札に加える"}カードを${pick.count}枚選んでください。対象外のカードは選べません。`,eligible,Math.min(pick.count,eligible.length),pick.count,()=>take([]),selected=>take(selected),null,{revealed:remaining});
     };
     const finishRest=()=>{
       // 「コスト1/3/5/7のカードなら、このネクサスを破壊する」（呪物研究所）
